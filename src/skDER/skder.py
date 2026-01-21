@@ -60,7 +60,8 @@ def runSkaniDist(cluster_dir, skder_result_file, genome_listing_file, skani_resu
 		raise RuntimeError('Error running skani dist command: %s' % e)	
 
 def dynamicDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-				 ani_cutoff, af_cutoff, max_af_dist, logObject, mge_proc_to_unproc_mapping=None):
+				 ani_cutoff, af_cutoff, max_af_dist, logObject, mge_proc_to_unproc_mapping=None,
+				 scoring_mode='original', genome_info_file=None, scoring_weights=None):
 	# perform representative selection using dynamic method (default)
 	skder_core_prog = 'skDERcore'
 
@@ -71,16 +72,30 @@ def dynamicDerep(skani_result_file, concat_n50_result_file, skder_result_file, o
 		sys.stderr.write('skDERcore command not found or not executable.\n')
 		sys.exit(1)
 
+	# Build base command arguments
+	base_args = [skder_core_prog, skani_result_file, concat_n50_result_file, str(ani_cutoff),
+				 str(af_cutoff), str(max_af_dist)]
+
+	# Add scoring mode arguments if not original
+	if scoring_mode != 'original' and genome_info_file is not None and scoring_weights is not None:
+		base_args.extend([
+			scoring_mode,
+			genome_info_file,
+			str(scoring_weights['completeness']),
+			str(scoring_weights['contamination']),
+			str(scoring_weights['strain_het']),
+			str(scoring_weights['n50']),
+			str(scoring_weights['size'])
+		])
+
 	if mge_proc_to_unproc_mapping is None:
-		skder_core_cmd = [skder_core_prog, skani_result_file, concat_n50_result_file, str(ani_cutoff), 
-							str(af_cutoff), str(max_af_dist), '>', skder_result_file]
+		skder_core_cmd = base_args + ['>', skder_result_file]
 		util.runCmd(skder_core_cmd, logObject, check_files=[skder_result_file])
 	else:
 		skder_result_file_mge_paths = outdir + 'tmp_skDER_Results.txt'
-		skder_core_cmd = [skder_core_prog, skani_result_file, concat_n50_result_file, str(ani_cutoff), 
-							str(af_cutoff), str(max_af_dist), '>', skder_result_file_mge_paths]
+		skder_core_cmd = base_args + ['>', skder_result_file_mge_paths]
 		util.runCmd(skder_core_cmd, logObject, check_files=[skder_result_file_mge_paths])
-		
+
 		srf_handle = open(skder_result_file, 'w')
 		with open(skder_result_file_mge_paths) as osrfmp:
 			for line in osrfmp:
@@ -134,12 +149,29 @@ def lowMemGreedyDerep(all_genomes_listing_file, skder_lm_workspace, concat_n50_r
 	skder_result_handle.close()
 
 def greedyDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-				ani_cutoff, af_cutoff, logObject, mge_proc_to_unproc_mapping=None, threads=1):
+				ani_cutoff, af_cutoff, logObject, mge_proc_to_unproc_mapping=None, threads=1,
+				scoring_mode='original', genome_info_file=None, scoring_weights=None):
 	# perform representative selection using greedy method
 	skder_sum_prog = 'skDERsum'
 	genome_summary_file = outdir + 'Genome_Information_for_Greedy_Clustering.txt'
-	skder_sum_cmd = [skder_sum_prog, skani_result_file, concat_n50_result_file, str(ani_cutoff), 
-					str(af_cutoff), '>', genome_summary_file]
+
+	# Build base command arguments
+	base_args = [skder_sum_prog, skani_result_file, concat_n50_result_file, str(ani_cutoff),
+				 str(af_cutoff)]
+
+	# Add scoring mode arguments if not original
+	if scoring_mode != 'original' and genome_info_file is not None and scoring_weights is not None:
+		base_args.extend([
+			scoring_mode,
+			genome_info_file,
+			str(scoring_weights['completeness']),
+			str(scoring_weights['contamination']),
+			str(scoring_weights['strain_het']),
+			str(scoring_weights['n50']),
+			str(scoring_weights['size'])
+		])
+
+	skder_sum_cmd = base_args + ['>', genome_summary_file]
 	util.runCmd(skder_sum_cmd, logObject, check_files=[genome_summary_file])
 
 	sorted_genome_summary_file = outdir + 'Genome_Information_for_Greedy_Clustering.sorted.txt'
