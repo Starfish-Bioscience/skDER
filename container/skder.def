@@ -1,0 +1,70 @@
+Bootstrap: docker
+From: mambaorg/micromamba:1.5.10-noble
+
+%labels
+    Author Starfish-Bioscience
+    Version 1.4.0
+    Description skDER with configurable scoring modes
+
+%files
+    conda.yml /scratch/conda.yml
+    skDERcore /usr/local/bin/skDERcore
+    skDERsum /usr/local/bin/skDERsum
+    skder_package.tar.gz /scratch/skder_package.tar.gz
+
+%post
+    # Install conda dependencies
+    micromamba install -y -n base -f /scratch/conda.yml
+    micromamba install -y -n base conda-forge::procps-ng conda-forge::coreutils
+    micromamba env export --name base --explicit > environment.lock
+    echo ">> CONDA_LOCK_START"
+    cat environment.lock
+    echo "<< CONDA_LOCK_END"
+    micromamba clean -a -y
+
+    # Make C++ binaries executable
+    chmod +x /usr/local/bin/skDERcore
+    chmod +x /usr/local/bin/skDERsum
+
+    # Install skDER Python package
+    cd /scratch
+    tar -xzf skder_package.tar.gz
+    cd skDER
+    /opt/conda/bin/pip install . --no-deps
+    cd /
+    rm -rf /scratch/skDER /scratch/skder_package.tar.gz
+
+%environment
+    export PATH="$MAMBA_ROOT_PREFIX/bin:/usr/local/bin:$PATH"
+    export LC_ALL=C
+
+%runscript
+    skder "$@"
+
+%test
+    echo "Testing skDER installation..."
+    skder --version
+    skDERcore -h | head -3
+    skDERsum -h | head -3
+    echo "Testing dependencies..."
+    skani --version
+    python3 --version
+
+%help
+    skDER version 1.4.0 with configurable scoring modes
+
+    Scoring modes available:
+    - original: N50 x Connectivity (default)
+    - drep: dRep formula with quality metrics
+    - hybrid: Quality metrics + N50 x Connectivity
+
+    Usage:
+        apptainer run skder.sif --help
+        apptainer exec skder.sif skder -g genomes/*.fna -o output/
+
+    With dRep scoring:
+        apptainer exec skder.sif skder -g genomes/*.fna -o output/ \
+            --scoring-mode drep --genome-info quality.csv
+
+    CiDDER is also available:
+        apptainer exec skder.sif cidder --help

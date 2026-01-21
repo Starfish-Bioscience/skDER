@@ -1,0 +1,17 @@
+name: base
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.10
+  - bioconda::skani>=0.2.2
+  - bioconda::biopython>=1.7
+  - pandas
+  - matplotlib
+  - seaborn
+  - tqdm
+  - aiohttp
+  - aiofiles
+  - python-igraph
+  - bioconda::pyrodigal
+  - bioconda::cd-hit
