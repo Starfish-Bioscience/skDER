@@ -109,6 +109,32 @@ def create_parser():
 	parser.add_argument('-mm', '--max-memory', type=int, help="Max memory in Gigabytes [Default is 0 = unlimited].", required=False, default=0)
 	parser.add_argument('-c', '--threads', type=int, help="Number of threads/processes to use [Default is 1].", required=False, default=1)
 	parser.add_argument('-v', '--version', action='store_true', help="Report version of skDER.", required=False, default=False)
+
+	# Scoring mode arguments (new in v1.4.0)
+	parser.add_argument('--scoring-mode', choices=['original', 'drep', 'hybrid'], default='original',
+		help='Scoring mode for representative selection:\n'
+		     '"original" (N50 × connectivity, default),\n'
+		     '"drep" (dRep formula with quality metrics),\n'
+		     '"hybrid" (skDER + completeness/contamination).\n'
+		     '[Default: original]', required=False)
+	parser.add_argument('--genome-info',
+		help='Path to CSV/TSV file with genome quality info\n'
+		     '(like dRep --genomeInfo). Required columns:\n'
+		     'genome, completeness, contamination.\n'
+		     'Optional: strain_heterogeneity, length.\n'
+		     'REQUIRED for "drep" and "hybrid" scoring modes.',
+		default=None, required=False)
+	parser.add_argument('--completeness-weight', type=float, default=1.0,
+		help='Weight for completeness in drep/hybrid modes\n[Default: 1.0]', required=False)
+	parser.add_argument('--contamination-weight', type=float, default=5.0,
+		help='Weight for contamination in drep/hybrid modes\n[Default: 5.0]', required=False)
+	parser.add_argument('--strain-het-weight', type=float, default=1.0,
+		help='Weight for strain heterogeneity in drep mode\n[Default: 1.0]', required=False)
+	parser.add_argument('--n50-weight', type=float, default=0.5,
+		help='Weight for log10(N50) in drep mode\n[Default: 0.5]', required=False)
+	parser.add_argument('--size-weight', type=float, default=0.0,
+		help='Weight for log10(genome size) in drep mode\n[Default: 0.0]', required=False)
+
 	args = parser.parse_args()
 	return args
 
@@ -141,6 +167,27 @@ def skder_main():
 	automate_flag = myargs.automate
 	genomad_database = myargs.genomad_database
 	max_memory = myargs.max_memory
+
+	# Scoring mode arguments (new in v1.4.0)
+	scoring_mode = myargs.scoring_mode
+	genome_info_file = myargs.genome_info
+	scoring_weights = {
+		'completeness': myargs.completeness_weight,
+		'contamination': myargs.contamination_weight,
+		'strain_het': myargs.strain_het_weight,
+		'n50': myargs.n50_weight,
+		'size': myargs.size_weight
+	}
+
+	# Validate scoring mode requirements
+	if scoring_mode in ['drep', 'hybrid'] and genome_info_file is None:
+		sys.stderr.write('Error: --genome-info is required for scoring mode "%s".\n' % scoring_mode)
+		sys.stderr.write('Please provide a CSV/TSV file with genome quality metrics.\n')
+		sys.exit(1)
+
+	if genome_info_file is not None and not os.path.isfile(genome_info_file):
+		sys.stderr.write('Error: genome-info file "%s" does not exist.\n' % genome_info_file)
+		sys.exit(1)
 
 	if minimal_n50 < 0:
 		sys.stderr.write('Minimal N50 requested is less than 0. Exiting ...\n')
@@ -341,8 +388,10 @@ def skder_main():
 				if selection_mode == 'dynamic':
 					try:
 						skder.dynamicDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-						               ani_cutoff, af_cutoff, max_af_distance_cutoff, logObject, 
-						               mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping)
+						               ani_cutoff, af_cutoff, max_af_distance_cutoff, logObject,
+						               mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping,
+						               scoring_mode=scoring_mode, genome_info_file=genome_info_file,
+						               scoring_weights=scoring_weights)
 					except Exception as e:
 						msg = 'Error: issue running skDER dynamic method while testing parameters. Exiting ...'
 						sys.stderr.write(msg + '\n')
@@ -354,8 +403,10 @@ def skder_main():
 				elif selection_mode == 'greedy':
 					try:
 						skder.greedyDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-								  		  ani_cutoff, af_cutoff, logObject, 
-								          mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping, threads=threads)
+								  		  ani_cutoff, af_cutoff, logObject,
+								          mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping, threads=threads,
+								          scoring_mode=scoring_mode, genome_info_file=genome_info_file,
+								          scoring_weights=scoring_weights)
 					except Exception as e:
 						msg = 'Error: issue running skDER greedy method while testing parameters. Exiting ...'
 						sys.stderr.write(msg + '\n')
@@ -410,8 +461,10 @@ def skder_main():
 		if selection_mode == 'dynamic':
 			try:
 				skder.dynamicDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-					               specified_ani_cutoff, specified_af_cutoff, max_af_distance_cutoff, logObject, 
-					               mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping)
+					               specified_ani_cutoff, specified_af_cutoff, max_af_distance_cutoff, logObject,
+					               mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping,
+					               scoring_mode=scoring_mode, genome_info_file=genome_info_file,
+					               scoring_weights=scoring_weights)
 			except Exception as e:
 				msg = 'Error: issue running skDER dynamic method. Exiting ...'
 				sys.stderr.write(msg + '\n')
@@ -423,8 +476,10 @@ def skder_main():
 		elif selection_mode == 'greedy':
 			try:
 				skder.greedyDerep(skani_result_file, concat_n50_result_file, skder_result_file, outdir,
-								  specified_ani_cutoff, specified_af_cutoff, logObject, 
-								  mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping, threads=threads)
+								  specified_ani_cutoff, specified_af_cutoff, logObject,
+								  mge_proc_to_unproc_mapping=mge_proc_to_unproc_mapping, threads=threads,
+								  scoring_mode=scoring_mode, genome_info_file=genome_info_file,
+								  scoring_weights=scoring_weights)
 			except Exception as e:
 				msg = 'Error: issue running skDER greedy method. Exiting ...'
 				sys.stderr.write(msg + '\n')
