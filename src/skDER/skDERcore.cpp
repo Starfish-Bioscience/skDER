@@ -3,6 +3,7 @@ AUTHOR - Rauf Salamzade
 DATE - 07/23/2023
 PROGRAM NAME - skDERcore.cpp
 DESCRIPTION - Core program of skDER to dereplicate genomes.
+MODIFIED - 2026-01 - Added support for multiple scoring modes (original, drep, hybrid)
 */
 
 #include <sys/resource.h>
@@ -15,6 +16,7 @@ DESCRIPTION - Core program of skDER to dereplicate genomes.
 #include <set>
 #include <map>
 #include <math.h>
+#include <cstring>
 using namespace std;
 
 string delim = "\t";
@@ -39,24 +41,158 @@ vector<string> split (string s, string delimiter) {
     return res;
 }
 
+// Extract basename from full path
+string get_basename(const string& path) {
+    size_t pos = path.find_last_of("/\\");
+    if (pos != string::npos) {
+        return path.substr(pos + 1);
+    }
+    return path;
+}
+
+// Structure to hold genome quality info
+struct GenomeQuality {
+    double completeness;
+    double contamination;
+    double strain_heterogeneity;
+    double length;
+};
+
+// Calculate score based on scoring mode
+double calculate_score(string genome, int n50, int connectivity,
+                       string scoring_mode,
+                       map<string, GenomeQuality>& quality_dict,
+                       double comW, double conW, double strW, double n50W, double sizeW) {
+
+    if (scoring_mode == "original") {
+        return (double)n50 * (double)connectivity;
+    }
+
+    // For drep and hybrid modes, extract basename to lookup in quality_dict
+    string genome_basename = get_basename(genome);
+
+    if (scoring_mode == "drep") {
+        GenomeQuality q = quality_dict[genome_basename];
+        double score = (q.completeness * comW)
+                     - (q.contamination * conW)
+                     + (strW * q.contamination * q.strain_heterogeneity / 100.0);
+        if (n50 > 0) {
+            score += log10((double)n50) * n50W;
+        }
+        if (q.length > 0) {
+            score += log10(q.length) * sizeW;
+        }
+        return score;
+    }
+    else if (scoring_mode == "hybrid") {
+        GenomeQuality q = quality_dict[genome_basename];
+        // Hybrid: quality metrics + connectivity-weighted N50
+        double quality_score = (q.completeness * comW) - (q.contamination * conW);
+        double connectivity_score = (double)n50 * (double)connectivity * 1e-6;  // Scale factor
+        return quality_score + connectivity_score;
+    }
+
+    // Default to original if unknown mode
+    return (double)n50 * (double)connectivity;
+}
+
 int main (int argc, char* argv[]) {
     if ( argv[1]==NULL || (argv[1][0]=='-' && argv[1][1]=='h') || (argv[1][0]=='-' && argv[1][1]=='-' && argv[1][2]=='h') ) {
-	    cout << "Usage:" << endl;
-	    cout << "skDERcore <skani triangle edge listing file> <n50 listing file> <min ANI> <min AF> <max AF difference for disqualification>" << endl;
-	    return 0;
+        cout << "Usage:" << endl;
+        cout << "skDERcore <skani_file> <n50_file> <min_ANI> <min_AF> <max_AF_diff> [scoring_mode genome_info_file comW conW strW n50W sizeW]" << endl;
+        cout << endl;
+        cout << "Scoring modes:" << endl;
+        cout << "  original (default) - N50 x Connectivity" << endl;
+        cout << "  drep               - dRep formula with quality metrics" << endl;
+        cout << "  hybrid             - Quality metrics + N50 x Connectivity" << endl;
+        return 0;
     }
     else {
-         /*
-         Parse cutoff as float
-         */
-
+        /*
+        Parse cutoff as float
+        */
         double min_ani;
         sscanf(argv[3],"%lf",&min_ani);
         double min_af;
         sscanf(argv[4],"%lf",&min_af);
         double max_af_difference;
         sscanf(argv[5],"%lf",&max_af_difference);
-        
+
+        // Parse scoring mode and weights (new in v1.4.0)
+        string scoring_mode = "original";
+        string genome_info_file = "";
+        double comW = 1.0, conW = 5.0, strW = 1.0, n50W = 0.5, sizeW = 0.0;
+
+        if (argc > 6) {
+            scoring_mode = argv[6];
+            if (argc > 7) genome_info_file = argv[7];
+            if (argc > 8) sscanf(argv[8], "%lf", &comW);
+            if (argc > 9) sscanf(argv[9], "%lf", &conW);
+            if (argc > 10) sscanf(argv[10], "%lf", &strW);
+            if (argc > 11) sscanf(argv[11], "%lf", &n50W);
+            if (argc > 12) sscanf(argv[12], "%lf", &sizeW);
+        }
+
+        // Parse genome quality info if needed (like dRep --genomeInfo)
+        // Format: CSV or TSV with header line - columns accessed by name, not position
+        // Required columns: genome, completeness, contamination
+        // Optional columns: strain_heterogeneity, length
+        map<string, GenomeQuality> quality_dict;
+        if (scoring_mode != "original" && !genome_info_file.empty()) {
+            ifstream ginfo_file;
+            ginfo_file.open(genome_info_file);
+            if (ginfo_file.is_open()) {
+                string line;
+                vector<string> v;
+                string current_delim = delim;
+
+                // Read header line to get column indices
+                getline(ginfo_file, line);
+                // Detect delimiter (try tab first, then comma)
+                v = split(line, delim);
+                if (v.size() < 3) {
+                    v = split(line, ",");
+                    current_delim = ",";
+                }
+
+                // Find column indices by name (like pandas does)
+                int genome_idx = -1, comp_idx = -1, cont_idx = -1, str_idx = -1, len_idx = -1;
+                for (size_t i = 0; i < v.size(); i++) {
+                    if (v[i] == "genome") genome_idx = i;
+                    else if (v[i] == "completeness") comp_idx = i;
+                    else if (v[i] == "contamination") cont_idx = i;
+                    else if (v[i] == "strain_heterogeneity") str_idx = i;
+                    else if (v[i] == "length") len_idx = i;
+                }
+
+                // Validate required columns exist
+                if (genome_idx < 0 || comp_idx < 0 || cont_idx < 0) {
+                    cerr << "ERROR: genome_info file missing required columns (genome, completeness, contamination)" << endl;
+                    return 1;
+                }
+
+                // Read data lines
+                while (ginfo_file.good()) {
+                    getline(ginfo_file, line);
+                    if (!line.empty()) {
+                        v = split(line, current_delim);
+                        if ((int)v.size() > max({genome_idx, comp_idx, cont_idx})) {
+                            GenomeQuality q;
+                            q.completeness = stod(v[comp_idx]);
+                            q.contamination = stod(v[cont_idx]);
+                            q.strain_heterogeneity = (str_idx >= 0 && (int)v.size() > str_idx) ? stod(v[str_idx]) : 0.0;
+                            q.length = (len_idx >= 0 && (int)v.size() > len_idx) ? stod(v[len_idx]) : 0.0;
+                            quality_dict[v[genome_idx]] = q;
+                        }
+                    }
+                }
+                ginfo_file.close();
+            } else {
+                cerr << "ERROR: Unable to open genome info file " + genome_info_file << endl;
+                return 1;
+            }
+        }
+
         /*
         First pass through skani edge file to assess connectivity of each genome.
         */
@@ -175,8 +311,15 @@ int main (int argc, char* argv[]) {
                                 redundancy_set.insert(subject);
                             }
                         } else {
-                            query_score = (double)n50_dictionary[query]*(double)connectivity_dictionary[query];
-                            subject_score = (double)n50_dictionary[subject]*(double)connectivity_dictionary[subject];
+                            // Calculate scores using the appropriate scoring mode
+                            query_score = calculate_score(query, n50_dictionary[query],
+                                                         connectivity_dictionary[query],
+                                                         scoring_mode, quality_dict,
+                                                         comW, conW, strW, n50W, sizeW);
+                            subject_score = calculate_score(subject, n50_dictionary[subject],
+                                                           connectivity_dictionary[subject],
+                                                           scoring_mode, quality_dict,
+                                                           comW, conW, strW, n50W, sizeW);
                             if (query_score >= subject_score) {
                                 redundancy_set.insert(subject);
                             } else {
@@ -211,7 +354,7 @@ int main (int argc, char* argv[]) {
                     if (!redundancy_set.count(sample)) {
                         cout << sample << endl;
                     }
-		  
+
                 }
             }
         } else {
