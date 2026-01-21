@@ -865,3 +865,124 @@ def filterGenomeUsingGeNomad(genomad_phage_annot_file, genomad_plasmid_annot_fil
 		sys.stderr.write('Issue with filtering genome based on MGE coords determined by geNomad.\n')
 		sys.stderr.write(traceback.format_exc())
 		sys.exit(1)
+
+
+def parseAndValidateGenomeInfo(genome_info_file, all_genomes_listing_file, outdir, logObject):
+	"""
+	Parse and validate genome quality information file (like dRep --genomeInfo).
+
+	Args:
+		genome_info_file: Path to CSV/TSV with quality metrics
+		all_genomes_listing_file: Path to file listing all genomes
+		outdir: Output directory for reformatted file
+		logObject: Logger
+
+	Returns:
+		str: Path to validated/reformatted genome_info file for C++
+
+	Raises:
+		ValueError: If genomes are missing from genome_info or required columns missing
+	"""
+	import pandas as pd
+
+	try:
+		# Read the genome listing to get required genomes
+		required_genomes = {}  # basename -> full_path
+		with open(all_genomes_listing_file) as f:
+			for line in f:
+				genome_path = line.strip()
+				if genome_path:
+					basename = os.path.basename(genome_path)
+					required_genomes[basename] = genome_path
+
+		logObject.info('Parsing genome-info file: %s' % genome_info_file)
+		logObject.info('Number of genomes requiring quality info: %d' % len(required_genomes))
+
+		# Try to read as CSV first, then TSV
+		try:
+			ginfo_df = pd.read_csv(genome_info_file)
+		except:
+			ginfo_df = pd.read_csv(genome_info_file, sep='\t')
+
+		# Check required columns
+		required_cols = ['genome', 'completeness', 'contamination']
+		missing_cols = [col for col in required_cols if col not in ginfo_df.columns]
+		if missing_cols:
+			raise ValueError('Missing required columns in genome-info file: %s' % ', '.join(missing_cols))
+
+		# Add optional columns with defaults if missing
+		if 'strain_heterogeneity' not in ginfo_df.columns:
+			ginfo_df['strain_heterogeneity'] = 0.0
+		if 'length' not in ginfo_df.columns:
+			ginfo_df['length'] = 0  # Will be calculated later if needed
+
+		# Convert to proper types
+		ginfo_df['completeness'] = ginfo_df['completeness'].astype(float)
+		ginfo_df['contamination'] = ginfo_df['contamination'].astype(float)
+		ginfo_df['strain_heterogeneity'] = ginfo_df['strain_heterogeneity'].astype(float)
+		ginfo_df['length'] = ginfo_df['length'].astype(int)
+
+		# Validate value ranges
+		if (ginfo_df['completeness'] > 100).any() or (ginfo_df['completeness'] < 0).any():
+			logObject.warning('Some completeness values are outside 0-100 range')
+		if (ginfo_df['contamination'] > 100).any() or (ginfo_df['contamination'] < 0).any():
+			logObject.warning('Some contamination values are outside 0-100 range')
+
+		# Check if values look like 0-1 scale instead of 0-100
+		if ginfo_df['completeness'].max() <= 1.0 and ginfo_df['completeness'].min() >= 0:
+			logObject.warning('Completeness values appear to be 0-1 scale instead of 0-100. Please verify.')
+		if ginfo_df['contamination'].max() <= 1.0 and ginfo_df['contamination'].min() >= 0:
+			logObject.warning('Contamination values appear to be 0-1 scale instead of 0-100. Please verify.')
+
+		# Create mapping from genome basename to quality info
+		ginfo_dict = {}
+		for _, row in ginfo_df.iterrows():
+			genome_name = str(row['genome'])
+			# Handle both basename and full path in genome column
+			genome_basename = os.path.basename(genome_name)
+			ginfo_dict[genome_basename] = {
+				'completeness': row['completeness'],
+				'contamination': row['contamination'],
+				'strain_heterogeneity': row['strain_heterogeneity'],
+				'length': row['length']
+			}
+
+		# Check for missing genomes (strict mode)
+		missing_genomes = []
+		for basename in required_genomes.keys():
+			if basename not in ginfo_dict:
+				missing_genomes.append(basename)
+
+		if missing_genomes:
+			error_msg = 'Missing quality info for %d genomes:\n' % len(missing_genomes)
+			for g in missing_genomes[:10]:  # Show first 10
+				error_msg += '  - %s\n' % g
+			if len(missing_genomes) > 10:
+				error_msg += '  ... and %d more\n' % (len(missing_genomes) - 10)
+			raise ValueError(error_msg)
+
+		logObject.info('All %d genomes have quality info' % len(required_genomes))
+
+		# Write reformatted genome_info file for C++
+		# Format: genome_path\tcompleteness\tcontamination\tstrain_heterogeneity\tlength
+		cpp_genome_info_file = outdir + 'Genome_Quality_Info.txt'
+		with open(cpp_genome_info_file, 'w') as outf:
+			for basename, full_path in required_genomes.items():
+				info = ginfo_dict[basename]
+				outf.write('%s\t%.6f\t%.6f\t%.6f\t%d\n' % (
+					full_path,
+					info['completeness'],
+					info['contamination'],
+					info['strain_heterogeneity'],
+					info['length']
+				))
+
+		logObject.info('Wrote reformatted genome info to: %s' % cpp_genome_info_file)
+		return cpp_genome_info_file
+
+	except ValueError as e:
+		raise e
+	except Exception as e:
+		sys.stderr.write('Error parsing genome-info file: %s\n' % str(e))
+		sys.stderr.write(traceback.format_exc())
+		raise ValueError('Failed to parse genome-info file: %s' % str(e))
