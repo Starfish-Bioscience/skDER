@@ -167,16 +167,115 @@ Here is an overview of this alternate approach:
 
 ### Using the Low-Memory Greedy Dereplication Approach (skDER)
 
-Starting from v1.3.3, skDER also allows users to request `low_mem_greedy` clustering instead. This generally leads to a larger, more-comprehensive selection of representative genomes that covers more of the pan-genome. Note, if a secondary clustering is envoked this will end up running `skani dist` between representative and non-representative genomes which will require more memory than simply using `skani search`. 
+Starting from v1.3.3, skDER also allows users to request `low_mem_greedy` clustering instead. This generally leads to a larger, more-comprehensive selection of representative genomes that covers more of the pan-genome. Note, if a secondary clustering is envoked this will end up running `skani dist` between representative and non-representative genomes which will require more memory than simply using `skani search`.
 
 Here is an overview of this alternate approach:
 
->- Download or process input genomes. 
->- Compute and create a tsv linking each genome to their N50 assembly quality metric (_N50_[g]). 
+>- Download or process input genomes.
+>- Compute and create a tsv linking each genome to their N50 assembly quality metric (_N50_[g]).
 >- Create a sketch of all the genomes using `skani sketch`.
 >- Select the genome with the largest _N50_[g] to be the first representative and use `skani search` to query the selected genome against all others (in the sketch database).
 >- For each matching genome only consider it as connected to the focal genome if they share an ANI greater than the `--percent_identity_cutoff` (default of 99%) and the comparing genome exhibits an AF greater than the `--aligned_fraction_cutoff` (default of 90%) to the focal genome (is sufficiently representative of both the core and auxiliary content of the focal genome). Add such genomes to a set of redundant genomes that are already accounted for by the selected representative genome.
->- Continue this process for the next representative genome, highest N50 genome that has not been regarded as redundant and continue until all genomes are either representatives or deemed redundant. 
+>- Continue this process for the next representative genome, highest N50 genome that has not been regarded as redundant and continue until all genomes are either representatives or deemed redundant.
+
+## Scoring Modes
+
+Starting from v1.4.0, skDER supports three different scoring modes for selecting representative genomes. This feature allows integration with genome quality metrics from CheckM/CheckM2.
+
+### Original Mode (default)
+
+The original skDER scoring formula, unchanged from previous versions:
+
+```
+Score = N50 × Connectivity
+```
+
+This mode prioritizes genomes with both high assembly contiguity (N50) and high connectivity to other genomes in the dataset.
+
+### dRep Mode
+
+Uses the same formula as [dRep](https://github.com/MrOlm/drep), requiring genome quality metrics:
+
+```
+Score = (Completeness × 1.0) - (Contamination × 5.0)
+        + (Contamination × strain_heterogeneity / 100 × 1.0)
+        + (log₁₀(N50) × 0.5) + (log₁₀(size) × 0.0)
+```
+
+Default weights (matching dRep defaults):
+| Parameter | Weight |
+|-----------|--------|
+| `--completeness-weight` | 1.0 |
+| `--contamination-weight` | 5.0 |
+| `--strain-het-weight` | 1.0 |
+| `--n50-weight` | 0.5 |
+| `--size-weight` | 0.0 |
+
+**Requires** `--genome-info` file with quality metrics.
+
+### Hybrid Mode
+
+Combines skDER's connectivity-based approach with genome quality metrics:
+
+```
+Score = (Completeness × comW) - (Contamination × conW)
+        + (N50 × Connectivity × scaling_factor)
+```
+
+This mode balances genome quality (completeness/contamination) with the original skDER connectivity-weighted N50 approach.
+
+**Requires** `--genome-info` file with quality metrics.
+
+### Preparing the genome-info File
+
+The `--genome-info` file should be a CSV or TSV file with genome quality metrics. The format is compatible with dRep's `--genomeInfo` option.
+
+**Required columns:**
+- `genome`: basename of the FASTA file (e.g., `GCF_000001.fna`)
+- `completeness`: genome completeness (0-100)
+- `contamination`: genome contamination (0-100)
+
+**Optional columns:**
+- `strain_heterogeneity`: strain heterogeneity (0-100, default: 0)
+- `length`: genome length in bp (used when `--size-weight` > 0)
+
+**Example file (TSV format):**
+```
+genome	completeness	contamination	strain_heterogeneity	length
+genome1.fna	98.5	0.5	0.0	2500000
+genome2.fna	95.2	1.2	5.0	2400000
+genome3.fna	75.0	3.5	10.0	2100000
+```
+
+**Example file (CSV format):**
+```csv
+genome,completeness,contamination,strain_heterogeneity,length
+genome1.fna,98.5,0.5,0.0,2500000
+genome2.fna,95.2,1.2,5.0,2400000
+```
+
+### Usage Examples
+
+```bash
+# Original mode (default - no change from previous behavior)
+skder -g genomes/*.fna -o output/
+
+# dRep scoring mode with CheckM2 quality file
+skder -g genomes/*.fna -o output/ --scoring-mode drep --genome-info checkm2_quality.tsv
+
+# Hybrid mode
+skder -g genomes/*.fna -o output/ --scoring-mode hybrid --genome-info checkm2_quality.tsv
+
+# dRep mode with custom weights
+skder -g genomes/*.fna -o output/ --scoring-mode drep --genome-info quality.tsv \
+      --completeness-weight 2.0 --contamination-weight 10.0
+
+# Works with all dereplication modes (dynamic, greedy, low_mem_greedy)
+skder -g genomes/*.fna -o output/ -d dynamic --scoring-mode drep --genome-info quality.tsv
+```
+
+> [!NOTE]
+> The `--genome-info` option is **required** when using `--scoring-mode drep` or `--scoring-mode hybrid`. If not provided, skDER will exit with an error message.
 
 ## Test Case
 
