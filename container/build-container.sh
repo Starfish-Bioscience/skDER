@@ -3,10 +3,35 @@ set -e
 
 # Build script for skDER Apptainer container
 # Requires: C++ binaries to be compiled first
+#
+# Usage:
+#   ./build-container.sh              # Build only
+#   ./build-container.sh --push       # Build and push to GHCR
 
 VERSION="1.4.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
+
+# GHCR configuration
+GHCR_OWNER="starfish-bioscience"
+GHCR_IMAGE="skder"
+GHCR_REGISTRY="ghcr.io/${GHCR_OWNER}/${GHCR_IMAGE}"
+
+# Parse arguments
+PUSH_TO_GHCR=false
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --push)
+            PUSH_TO_GHCR=true
+            shift
+            ;;
+        *)
+            echo "Unknown option: $1"
+            echo "Usage: $0 [--push]"
+            exit 1
+            ;;
+    esac
+done
 
 echo "=== Building skDER $VERSION container ==="
 
@@ -60,10 +85,42 @@ mv "skder_${VERSION}.sif" "$SCRIPT_DIR/"
 # Cleanup
 rm -f "$SCRIPT_DIR/skder_package.tar.gz"
 
+SIF_FILE="$SCRIPT_DIR/skder_${VERSION}.sif"
+
 echo ""
 echo "=== Build complete ==="
-echo "Apptainer image: $SCRIPT_DIR/skder_${VERSION}.sif"
+echo "Apptainer image: $SIF_FILE"
 echo ""
 echo "Test the container with:"
-echo "  apptainer exec $SCRIPT_DIR/skder_${VERSION}.sif skder --version"
-echo "  apptainer exec $SCRIPT_DIR/skder_${VERSION}.sif skder --help"
+echo "  apptainer exec $SIF_FILE skder --version"
+echo "  apptainer exec $SIF_FILE skder --help"
+
+# Push to GHCR if requested
+if [ "$PUSH_TO_GHCR" = true ]; then
+    echo ""
+    echo "=== Pushing to GitHub Container Registry ==="
+    echo "Registry: $GHCR_REGISTRY:$VERSION"
+    echo ""
+
+    # Check if logged in to GHCR
+    if ! apptainer remote list | grep -q "ghcr.io"; then
+        echo "Not logged in to GHCR. Please login first with:"
+        echo "  echo \$GITHUB_TOKEN | apptainer remote login --username YOUR_USERNAME --password-stdin oras://ghcr.io"
+        exit 1
+    fi
+
+    # Push the image
+    apptainer push "$SIF_FILE" "oras://${GHCR_REGISTRY}:${VERSION}"
+
+    # Also tag as latest
+    apptainer push "$SIF_FILE" "oras://${GHCR_REGISTRY}:latest"
+
+    echo ""
+    echo "=== Push complete ==="
+    echo "Image available at:"
+    echo "  oras://${GHCR_REGISTRY}:${VERSION}"
+    echo "  oras://${GHCR_REGISTRY}:latest"
+    echo ""
+    echo "Pull with:"
+    echo "  apptainer pull oras://${GHCR_REGISTRY}:${VERSION}"
+fi
