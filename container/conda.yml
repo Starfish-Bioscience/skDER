@@ -3,15 +3,16 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python>=3.10
+  - python>=3.10,<3.13
   - bioconda::skani>=0.2.2
-  - bioconda::biopython>=1.7
+  - biopython>=1.80
+  - numpy<2.0
   - pandas
   - matplotlib
   - seaborn
   - tqdm
   - aiohttp
-  - aiofiles
+  - aiofile
   - python-igraph
-  - bioconda::pyrodigal
+  - bioconda::pyrodigal>=3.0
   - bioconda::cd-hit
