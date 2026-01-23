@@ -73,33 +73,28 @@ string get_basename(const string& path) {
 struct GenomeQuality {
     double completeness;
     double contamination;
-    double strain_heterogeneity;
-    double length;
+    int num_contigs;
+    long num_ambiguous_bases;
 };
 
 // Calculate score based on scoring mode
 double calculate_score(string genome, int n50, int connectivity,
                        string scoring_mode,
                        map<string, GenomeQuality>& quality_dict,
-                       double comW, double conW, double strW, double n50W, double sizeW) {
+                       double comW, double conW, double n50W) {
 
     if (scoring_mode == "original") {
         return (double)n50 * (double)connectivity;
     }
 
-    // For drep and hybrid modes, extract basename to lookup in quality_dict
+    // For drep, hybrid and parks2020_reduced modes, extract basename to lookup in quality_dict
     string genome_basename = get_basename(genome);
 
     if (scoring_mode == "drep") {
         GenomeQuality q = quality_dict[genome_basename];
-        double score = (q.completeness * comW)
-                     - (q.contamination * conW)
-                     + (strW * q.contamination * q.strain_heterogeneity / 100.0);
+        double score = (q.completeness * comW) - (q.contamination * conW);
         if (n50 > 0) {
             score += log10((double)n50) * n50W;
-        }
-        if (q.length > 0) {
-            score += log10(q.length) * sizeW;
         }
         return score;
     }
@@ -110,6 +105,15 @@ double calculate_score(string genome, int n50, int connectivity,
         double connectivity_score = (double)n50 * (double)connectivity * 1e-6;  // Scale factor
         return quality_score + connectivity_score;
     }
+    else if (scoring_mode == "parks2020_reduced") {
+        GenomeQuality q = quality_dict[genome_basename];
+        // Parks et al. 2020 / CoverM galah formula:
+        // Score = Completeness - 5*Contamination - 5*(num_contigs/100) - 5*(num_ambiguous_bases/100000)
+        double score = q.completeness - 5.0 * q.contamination
+                     - 5.0 * ((double)q.num_contigs / 100.0)
+                     - 5.0 * ((double)q.num_ambiguous_bases / 100000.0);
+        return score;
+    }
 
     // Default to original if unknown mode
     return (double)n50 * (double)connectivity;
@@ -118,12 +122,13 @@ double calculate_score(string genome, int n50, int connectivity,
 int main (int argc, char* argv[]) {
     if ( argv[1]==NULL || (argv[1][0]=='-' && argv[1][1]=='h') || (argv[1][0]=='-' && argv[1][1]=='-' && argv[1][2]=='h') ) {
         cout << "Usage:" << endl;
-        cout << "skDERsum <skani_file> <n50_file> <min_ANI> <min_AF> [scoring_mode genome_info_file comW conW strW n50W sizeW]" << endl;
+        cout << "skDERsum <skani_file> <n50_file> <min_ANI> <min_AF> [scoring_mode genome_info_file comW conW n50W]" << endl;
         cout << endl;
         cout << "Scoring modes:" << endl;
-        cout << "  original (default) - N50 x Connectivity" << endl;
-        cout << "  drep               - dRep formula with quality metrics" << endl;
-        cout << "  hybrid             - Quality metrics + N50 x Connectivity" << endl;
+        cout << "  original (default)   - N50 x Connectivity" << endl;
+        cout << "  drep                 - dRep formula with quality metrics" << endl;
+        cout << "  hybrid               - Quality metrics + N50 x Connectivity" << endl;
+        cout << "  parks2020_reduced    - Parks et al. 2020 formula (CoverM/galah)" << endl;
         return 0;
     }
     else {
@@ -135,22 +140,20 @@ int main (int argc, char* argv[]) {
         // Parse scoring mode and weights (new in v1.4.0)
         string scoring_mode = "original";
         string genome_info_file = "";
-        double comW = 1.0, conW = 5.0, strW = 1.0, n50W = 0.5, sizeW = 0.0;
+        double comW = 1.0, conW = 5.0, n50W = 0.5;
 
         if (argc > 5) {
             scoring_mode = argv[5];
             if (argc > 6) genome_info_file = argv[6];
             if (argc > 7) sscanf(argv[7], "%lf", &comW);
             if (argc > 8) sscanf(argv[8], "%lf", &conW);
-            if (argc > 9) sscanf(argv[9], "%lf", &strW);
-            if (argc > 10) sscanf(argv[10], "%lf", &n50W);
-            if (argc > 11) sscanf(argv[11], "%lf", &sizeW);
+            if (argc > 9) sscanf(argv[9], "%lf", &n50W);
         }
 
         // Parse genome quality info if needed (like dRep --genomeInfo)
         // Format: CSV or TSV with header line - columns accessed by name, not position
         // Required columns: genome, completeness, contamination
-        // Optional columns: strain_heterogeneity, length
+        // Optional columns for parks2020_reduced: num_contigs, num_ambiguous_bases
         map<string, GenomeQuality> quality_dict;
         if (scoring_mode != "original" && !genome_info_file.empty()) {
             ifstream ginfo_file;
@@ -170,18 +173,25 @@ int main (int argc, char* argv[]) {
                 }
 
                 // Find column indices by name (like pandas does)
-                int genome_idx = -1, comp_idx = -1, cont_idx = -1, str_idx = -1, len_idx = -1;
+                int genome_idx = -1, comp_idx = -1, cont_idx = -1;
+                int num_contigs_idx = -1, num_ambiguous_idx = -1;
                 for (size_t i = 0; i < v.size(); i++) {
                     if (v[i] == "genome") genome_idx = i;
                     else if (v[i] == "completeness") comp_idx = i;
                     else if (v[i] == "contamination") cont_idx = i;
-                    else if (v[i] == "strain_heterogeneity") str_idx = i;
-                    else if (v[i] == "length") len_idx = i;
+                    else if (v[i] == "num_contigs") num_contigs_idx = i;
+                    else if (v[i] == "num_ambiguous_bases") num_ambiguous_idx = i;
                 }
 
                 // Validate required columns exist
                 if (genome_idx < 0 || comp_idx < 0 || cont_idx < 0) {
                     cerr << "ERROR: genome_info file missing required columns (genome, completeness, contamination)" << endl;
+                    return 1;
+                }
+
+                // For parks2020_reduced, we need num_contigs and num_ambiguous_bases
+                if (scoring_mode == "parks2020_reduced" && (num_contigs_idx < 0 || num_ambiguous_idx < 0)) {
+                    cerr << "ERROR: parks2020_reduced mode requires num_contigs and num_ambiguous_bases columns in genome_info file" << endl;
                     return 1;
                 }
 
@@ -194,8 +204,8 @@ int main (int argc, char* argv[]) {
                             GenomeQuality q;
                             q.completeness = stod(v[comp_idx]);
                             q.contamination = stod(v[cont_idx]);
-                            q.strain_heterogeneity = (str_idx >= 0 && (int)v.size() > str_idx) ? stod(v[str_idx]) : 0.0;
-                            q.length = (len_idx >= 0 && (int)v.size() > len_idx) ? stod(v[len_idx]) : 0.0;
+                            q.num_contigs = (num_contigs_idx >= 0 && (int)v.size() > num_contigs_idx) ? stoi(v[num_contigs_idx]) : 0;
+                            q.num_ambiguous_bases = (num_ambiguous_idx >= 0 && (int)v.size() > num_ambiguous_idx) ? stol(v[num_ambiguous_idx]) : 0;
                             quality_dict[v[genome_idx]] = q;
                         }
                     }
@@ -295,7 +305,7 @@ int main (int argc, char* argv[]) {
                         score = calculate_score(sample, n50_val,
                                                connectivity_dictionary[sample],
                                                scoring_mode, quality_dict,
-                                               comW, conW, strW, n50W, sizeW);
+                                               comW, conW, n50W);
 			            member_list = joinVectorString(connected_members[sample]);
                         cout << sample + '\t' + doubleToString(score) + '\t' + member_list << endl;
                     } else {

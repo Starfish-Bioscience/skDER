@@ -748,6 +748,40 @@ def n50_calc(genome_file):
 	return(n50)
 
 
+def computeGenomeStats(genome_file):
+	"""
+	Compute genome statistics: number of contigs and number of ambiguous bases (N).
+	Used for parks2020_reduced scoring mode.
+
+	Parameters:
+		genome_file: Path to FASTA file (can be gzipped)
+
+	Returns:
+		tuple: (num_contigs, num_ambiguous_bases)
+	"""
+	num_contigs = 0
+	num_ambiguous = 0
+
+	if genome_file.endswith('.gz'):
+		with gzip.open(genome_file, 'rt') as fasta:
+			for line in fasta:
+				if line.startswith('>'):
+					num_contigs += 1
+				else:
+					seq = line.strip().upper()
+					num_ambiguous += seq.count('N')
+	else:
+		with open(genome_file) as fasta:
+			for line in fasta:
+				if line.startswith('>'):
+					num_contigs += 1
+				else:
+					seq = line.strip().upper()
+					num_ambiguous += seq.count('N')
+
+	return (num_contigs, num_ambiguous)
+
+
 def multiProcess(inputs):
 	"""
 	Genralizable function to be used with multiprocessing to parallelize list of commands. Inputs should correspond
@@ -898,11 +932,11 @@ def parseAndValidateGenomeInfo(genome_info_file, all_genomes_listing_file, outdi
 		logObject.info('Parsing genome-info file: %s' % genome_info_file)
 		logObject.info('Number of genomes requiring quality info: %d' % len(required_genomes))
 
-		# Try to read as CSV first, then TSV
-		try:
-			ginfo_df = pd.read_csv(genome_info_file)
-		except:
-			ginfo_df = pd.read_csv(genome_info_file, sep='\t')
+		# Auto-detect delimiter: try TSV first (more common), then CSV
+		ginfo_df = pd.read_csv(genome_info_file, sep='\t')
+		if len(ginfo_df.columns) < 3:
+			# Probably CSV format - retry with comma separator
+			ginfo_df = pd.read_csv(genome_info_file, sep=',')
 
 		# Check required columns
 		required_cols = ['genome', 'completeness', 'contamination']
@@ -910,17 +944,9 @@ def parseAndValidateGenomeInfo(genome_info_file, all_genomes_listing_file, outdi
 		if missing_cols:
 			raise ValueError('Missing required columns in genome-info file: %s' % ', '.join(missing_cols))
 
-		# Add optional columns with defaults if missing
-		if 'strain_heterogeneity' not in ginfo_df.columns:
-			ginfo_df['strain_heterogeneity'] = 0.0
-		if 'length' not in ginfo_df.columns:
-			ginfo_df['length'] = 0  # Will be calculated later if needed
-
 		# Convert to proper types
 		ginfo_df['completeness'] = ginfo_df['completeness'].astype(float)
 		ginfo_df['contamination'] = ginfo_df['contamination'].astype(float)
-		ginfo_df['strain_heterogeneity'] = ginfo_df['strain_heterogeneity'].astype(float)
-		ginfo_df['length'] = ginfo_df['length'].astype(int)
 
 		# Validate value ranges
 		if (ginfo_df['completeness'] > 100).any() or (ginfo_df['completeness'] < 0).any():
@@ -942,9 +968,7 @@ def parseAndValidateGenomeInfo(genome_info_file, all_genomes_listing_file, outdi
 			genome_basename = os.path.basename(genome_name)
 			ginfo_dict[genome_basename] = {
 				'completeness': row['completeness'],
-				'contamination': row['contamination'],
-				'strain_heterogeneity': row['strain_heterogeneity'],
-				'length': row['length']
+				'contamination': row['contamination']
 			}
 
 		# Check for missing genomes (strict mode)
@@ -964,17 +988,21 @@ def parseAndValidateGenomeInfo(genome_info_file, all_genomes_listing_file, outdi
 		logObject.info('All %d genomes have quality info' % len(required_genomes))
 
 		# Write reformatted genome_info file for C++
-		# Format: genome_path\tcompleteness\tcontamination\tstrain_heterogeneity\tlength
+		# Format: genome\tcompleteness\tcontamination\tnum_contigs\tnum_ambiguous_bases
 		cpp_genome_info_file = outdir + 'Genome_Quality_Info.txt'
 		with open(cpp_genome_info_file, 'w') as outf:
+			# Write header
+			outf.write('genome\tcompleteness\tcontamination\tnum_contigs\tnum_ambiguous_bases\n')
 			for basename, full_path in required_genomes.items():
 				info = ginfo_dict[basename]
-				outf.write('%s\t%.6f\t%.6f\t%.6f\t%d\n' % (
-					full_path,
+				# Get genome stats (num_contigs, num_ambiguous_bases) from FASTA
+				num_contigs, num_ambiguous = computeGenomeStats(full_path)
+				outf.write('%s\t%.6f\t%.6f\t%d\t%d\n' % (
+					basename,
 					info['completeness'],
 					info['contamination'],
-					info['strain_heterogeneity'],
-					info['length']
+					num_contigs,
+					num_ambiguous
 				))
 
 		logObject.info('Wrote reformatted genome info to: %s' % cpp_genome_info_file)

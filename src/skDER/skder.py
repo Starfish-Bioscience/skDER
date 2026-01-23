@@ -83,9 +83,7 @@ def dynamicDerep(skani_result_file, concat_n50_result_file, skder_result_file, o
 			genome_info_file,
 			str(scoring_weights['completeness']),
 			str(scoring_weights['contamination']),
-			str(scoring_weights['strain_het']),
-			str(scoring_weights['n50']),
-			str(scoring_weights['size'])
+			str(scoring_weights['n50'])
 		])
 
 	if mge_proc_to_unproc_mapping is None:
@@ -166,9 +164,7 @@ def greedyDerep(skani_result_file, concat_n50_result_file, skder_result_file, ou
 			genome_info_file,
 			str(scoring_weights['completeness']),
 			str(scoring_weights['contamination']),
-			str(scoring_weights['strain_het']),
-			str(scoring_weights['n50']),
-			str(scoring_weights['size'])
+			str(scoring_weights['n50'])
 		])
 
 	skder_sum_cmd = base_args + ['>', genome_summary_file]
