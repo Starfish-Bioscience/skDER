@@ -180,7 +180,7 @@ Here is an overview of this alternate approach:
 
 ## Scoring Modes
 
-Starting from v1.4.0, skDER supports three different scoring modes for selecting representative genomes. This feature allows integration with genome quality metrics from CheckM/CheckM2.
+Starting from v1.4.0, skDER supports multiple scoring modes for selecting representative genomes. This feature allows integration with genome quality metrics from CheckM/CheckM2.
 
 ### Original Mode (default)
 
@@ -197,41 +197,24 @@ This mode prioritizes genomes with both high assembly contiguity (N50) and high 
 Uses a formula **inspired by** [dRep](https://github.com/MrOlm/drep), incorporating genome quality metrics from CheckM/CheckM2:
 
 ```
-Score = (Completeness × comW) - (Contamination × conW)
-        + (Contamination × strain_heterogeneity / 100 × strW)
-        + (log₁₀(N50) × n50W)
+Score = (Completeness × comW) - (Contamination × conW) + (log₁₀(N50) × n50W)
 ```
 
-Default weights (matching dRep defaults):
+Default weights:
 | Parameter | Weight |
 |-----------|--------|
 | `--completeness-weight` | 1.0 |
 | `--contamination-weight` | 5.0 |
-| `--strain-het-weight` | 1.0 |
 | `--n50-weight` | 0.5 |
-| `--size-weight` | 0.0 |
 
 > [!IMPORTANT]
 > **Differences from the original dRep formula:**
 >
-> The original dRep scoring formula is:
-> ```
-> Score = (Completeness × comW) - (Contamination × conW)
->         + (Contamination × strain_heterogeneity / 100 × strW)
->         + (log₁₀(N50) × n50W) + (log₁₀(size) × sizeW)
->         + ((centrality - S_ani) × centW)
-> ```
->
 > Our implementation differs in two aspects:
 >
-> 1. **No centrality term**: dRep computes a "centrality" score for each genome based on its average ANI to all other genomes within its secondary cluster, relative to the ANI threshold (`S_ani`). This term rewards genomes that are more "central" to their cluster. We do not implement this because:
->    - skDER uses a different clustering approach (single-round with skani triangle) that doesn't produce the same secondary cluster structure as dRep
->    - Computing per-genome average ANI would require additional computational overhead
->    - skDER already captures a similar concept through its "connectivity" metric in the original and hybrid modes
+> 1. **No centrality term**: dRep computes a "centrality" score for each genome based on its average ANI to all other genomes within its secondary cluster. We do not implement this because skDER uses a different clustering approach (single-round with skani triangle) and already captures cluster centrality through its "connectivity" metric.
 >
-> 2. **No genome size term**: While the `--size-weight` parameter exists for compatibility, the `log₁₀(size)` term is not currently computed (dRep defaults to `sizeW=0` anyway, so this has no practical impact in most use cases).
->
-> In practice, for most dereplication tasks, these differences have minimal impact on representative selection since the completeness and contamination terms dominate the scoring.
+> 2. **No genome size or strain heterogeneity terms**: These terms have minimal practical impact since completeness and contamination dominate the scoring. Note that CheckM2 does not compute strain_heterogeneity (only CheckM v1 did).
 
 **Requires** `--genome-info` file with quality metrics (see below).
 
@@ -240,46 +223,49 @@ Default weights (matching dRep defaults):
 Combines skDER's connectivity-based approach with genome quality metrics:
 
 ```
-Score = (Completeness × comW) - (Contamination × conW)
-        + (N50 × Connectivity × 1e-6)
+Score = (Completeness × comW) - (Contamination × conW) + (N50 × Connectivity × 1e-6)
 ```
 
-This mode balances genome quality (completeness/contamination) with the original skDER connectivity-weighted N50 approach. The scaling factor (1e-6) normalizes the N50×Connectivity term to be on a similar scale as the quality metrics.
+This mode balances genome quality (completeness/contamination) with the original skDER connectivity-weighted N50 approach.
 
 **Requires** `--genome-info` file with quality metrics (see below).
 
-### The `--genome-info` File (REQUIRED for drep/hybrid modes)
+### Parks2020 Reduced Mode
+
+Based on the formula from [Parks et al. 2020](https://www.nature.com/articles/s41587-020-0501-8) used in [CoverM/galah](https://github.com/wwood/CoverM) for GTDB dereplication:
+
+```
+Score = Completeness - 5×Contamination - 5×(num_contigs/100) - 5×(num_ambiguous_bases/100000)
+```
+
+This mode penalizes fragmented assemblies (many contigs) and ambiguous bases (Ns), in addition to contamination.
+
+> [!NOTE]
+> The `num_contigs` and `num_ambiguous_bases` values are automatically computed from your FASTA files - you don't need to provide them.
+
+**Requires** `--genome-info` file with quality metrics (see below).
+
+### The `--genome-info` File
 
 > [!IMPORTANT]
-> The `--genome-info` option is **mandatory** when using `--scoring-mode drep` or `--scoring-mode hybrid`. If not provided, skDER will exit with an error message.
+> The `--genome-info` option is **mandatory** when using `--scoring-mode drep`, `--scoring-mode hybrid`, or `--scoring-mode parks2020_reduced`. If not provided, skDER will exit with an error message.
 
-The `--genome-info` file should be a CSV or TSV file with genome quality metrics, typically generated by [CheckM2](https://github.com/chklovski/CheckM2). The format is compatible with dRep's `--genomeInfo` option.
+The `--genome-info` file should be a CSV or TSV file with genome quality metrics, typically generated by [CheckM2](https://github.com/chklovski/CheckM2).
 
 **Required columns:**
 - `genome`: basename of the FASTA file (e.g., `GCF_000001.fna`)
 - `completeness`: genome completeness percentage (0-100)
 - `contamination`: genome contamination percentage (0-100)
 
-**Optional columns:**
-- `strain_heterogeneity`: strain heterogeneity percentage (0-100, default: 0)
-- `length`: genome length in bp (currently not used)
-
 > [!NOTE]
-> Column order does not matter. The parser identifies columns by their header names, similar to pandas `read_csv()`. Both CSV (comma-separated) and TSV (tab-separated) formats are automatically detected.
+> Column order does not matter. The parser identifies columns by their header names. Both CSV and TSV formats are automatically detected.
 
-**Example from CheckM2 output (TSV format):**
+**Example (TSV format):**
 ```
-genome	completeness	contamination	strain_heterogeneity
-GCA_000001.fna	98.5	0.5	0.0
-GCA_000002.fna	95.2	1.2	5.0
-GCA_000003.fna	75.0	3.5	10.0
-```
-
-**Example (CSV format):**
-```csv
-genome,completeness,contamination,strain_heterogeneity
-GCA_000001.fna,98.5,0.5,0.0
-GCA_000002.fna,95.2,1.2,5.0
+genome	completeness	contamination
+GCA_000001.fna	98.5	0.5
+GCA_000002.fna	95.2	1.2
+GCA_000003.fna	75.0	3.5
 ```
 
 **Creating genome-info from CheckM2:**
@@ -287,10 +273,9 @@ GCA_000002.fna,95.2,1.2,5.0
 # Run CheckM2 on your genomes
 checkm2 predict -i genomes/ -o checkm2_output/ -x fna
 
-# The quality_report.tsv can be used directly (may need column renaming)
-# Or create a compatible file:
-awk -F'\t' 'NR==1 {print "genome\tcompleteness\tcontamination\tstrain_heterogeneity"}
-     NR>1 {print $1".fna\t"$2"\t"$3"\t0.0"}' checkm2_output/quality_report.tsv > genome_info.tsv
+# Create a compatible file from CheckM2 output:
+awk -F'\t' 'NR==1 {print "genome\tcompleteness\tcontamination"}
+     NR>1 {print $1".fna\t"$2"\t"$3}' checkm2_output/quality_report.tsv > genome_info.tsv
 ```
 
 ### Usage Examples
@@ -309,11 +294,15 @@ skder -g genomes/*.fna -o output/ \
       --scoring-mode hybrid \
       --genome-info checkm2_quality.tsv
 
+# Parks2020 mode (penalizes fragmentation)
+skder -g genomes/*.fna -o output/ \
+      --scoring-mode parks2020_reduced \
+      --genome-info checkm2_quality.tsv
+
 # dRep mode with custom weights (stricter contamination penalty)
 skder -g genomes/*.fna -o output/ \
       --scoring-mode drep \
       --genome-info quality.tsv \
-      --completeness-weight 1.0 \
       --contamination-weight 10.0
 
 # Works with all dereplication modes (dynamic, greedy, low_mem_greedy)
@@ -328,8 +317,9 @@ skder -g genomes/*.fna -o output/ \
 | Mode | Use case |
 |------|----------|
 | **original** | Default behavior, no quality metrics available, or when connectivity is the primary concern |
-| **drep** | When you have CheckM2 quality metrics and want to prioritize genome completeness/contamination (similar to dRep behavior) |
+| **drep** | When you have CheckM2 quality metrics and want to prioritize genome completeness/contamination |
 | **hybrid** | When you want to balance both quality metrics AND connectivity (best of both approaches) |
+| **parks2020_reduced** | When you want to penalize fragmented assemblies and ambiguous bases (GTDB-style) |
 
 ## Test Case
 
