@@ -3,8 +3,8 @@ From: mambaorg/micromamba:1.5.10-noble
 
 %labels
     Author Starfish-Bioscience
-    Version 1.4.0
-    Description skDER with configurable scoring modes
+    Version 1.4.1
+    Description skDER with configurable scoring modes including parks2020_reduced
 
 %files
     conda.yml /scratch/conda.yml
@@ -51,12 +51,13 @@ From: mambaorg/micromamba:1.5.10-noble
     python3 --version
 
 %help
-    skDER version 1.4.0 with configurable scoring modes
+    skDER version 1.4.1 with configurable scoring modes
 
     Scoring modes available:
     - original: N50 x Connectivity (default)
     - drep: dRep formula with quality metrics
     - hybrid: Quality metrics + N50 x Connectivity
+    - parks2020_reduced: Parks et al. 2020 / CoverM galah formula
 
     Usage:
         apptainer run skder.sif --help
@@ -65,6 +66,10 @@ From: mambaorg/micromamba:1.5.10-noble
     With dRep scoring:
         apptainer exec skder.sif skder -g genomes/*.fna -o output/ \
             --scoring-mode drep --genome-info quality.csv
+
+    With Parks2020 scoring (penalizes fragmentation):
+        apptainer exec skder.sif skder -g genomes/*.fna -o output/ \
+            --scoring-mode parks2020_reduced --genome-info quality.csv
 
     CiDDER is also available:
         apptainer exec skder.sif cidder --help
